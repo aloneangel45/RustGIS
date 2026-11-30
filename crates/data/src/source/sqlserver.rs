@@ -242,6 +242,7 @@ fn is_forbidden_routing_ip(ip: IpAddr) -> bool {
     match unmap_ipv4(ip) {
         IpAddr::V4(v4) => {
             v4.is_unspecified()
+                || v4.octets()[0] == 0
                 || v4.is_link_local()
                 || v4.is_multicast()
                 || v4.is_broadcast()
@@ -300,7 +301,8 @@ fn validate_routing_addrs(
     if addrs.is_empty() {
         return Err(tiberius::error::Error::Conversion("SQL Server routing host resolved to no addresses".into()));
     }
-    let initial_is_public = initial_peer_ip.is_some_and(is_public_ip);
+    // Fail closed if peer_addr() could not be read: treat unknown peer as public.
+    let initial_is_public = initial_peer_ip.is_none_or(is_public_ip);
     for addr in &addrs {
         let ip = addr.ip();
         if is_forbidden_routing_ip(ip) {
@@ -1805,6 +1807,7 @@ mod tests {
         for peer in [public_peer, private_peer, loopback_peer] {
             for bad in [
                 "0.0.0.0",
+                "0.1.2.3",
                 "::",
                 "169.254.169.254",
                 "169.254.1.10",
@@ -1828,6 +1831,15 @@ mod tests {
             assert!(
                 validate_routing_addrs(public_peer, vec![sa("198.51.100.20"), sa(private_target)]).is_err(),
                 "expected mixed DNS containing {private_target} rejected"
+            );
+        }
+
+        // Unknown initial peer fails closed (treated as public).
+        assert!(validate_routing_addrs(None, vec![sa("198.51.100.20")]).is_ok());
+        for private_target in ["127.0.0.1", "10.0.0.1", "169.254.169.254", "0.1.2.3"] {
+            assert!(
+                validate_routing_addrs(None, vec![sa(private_target)]).is_err(),
+                "expected {private_target} rejected when peer IP is unknown"
             );
         }
 
