@@ -232,7 +232,9 @@ fn unmap_ipv4(ip: IpAddr) -> IpAddr {
 fn same_routing_host(initial: &str, routed: &str) -> bool {
     // Keep DNS qualification (terminating dot vs search-relative name) distinct so
     // `sql.example.com.` and `sql.example.com` do not share an insecure exemption.
-    let a = lookup_routing_host(initial);
+    // Tiberius maps an initial host of `.` to `localhost` when connecting.
+    let raw_initial = lookup_routing_host(initial);
+    let a = if raw_initial == "." { "localhost" } else { raw_initial };
     let b = lookup_routing_host(routed);
     if let (Ok(ip_a), Ok(ip_b)) = (a.parse::<IpAddr>(), b.parse::<IpAddr>()) {
         return unmap_ipv4(ip_a) == unmap_ipv4(ip_b);
@@ -1796,6 +1798,12 @@ mod tests {
         // DNS lookup input must preserve terminating dot while stripping brackets/whitespace.
         assert_eq!(lookup_routing_host(" sql.example.com. "), "sql.example.com.");
         assert_eq!(lookup_routing_host("[::1]"), "::1");
+
+        // Tiberius treats initial `.` host alias as `localhost`.
+        let dot_cfg = config("mssql://user@.:1433/db?trust-server-certificate=true").unwrap();
+        assert!(validate_routing_policy(&dot_cfg, "localhost", 1434).is_ok());
+        assert!(validate_routing_policy(&dot_cfg, "localhost.", 1434).is_err());
+        assert!(validate_routing_policy(&dot_cfg, "other.example.com", 1434).is_err());
     }
 
     #[test]
