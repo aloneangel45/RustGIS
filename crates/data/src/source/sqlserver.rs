@@ -230,8 +230,10 @@ fn unmap_ipv4(ip: IpAddr) -> IpAddr {
 }
 
 fn same_routing_host(initial: &str, routed: &str) -> bool {
-    let a = normalize_routing_host(initial);
-    let b = normalize_routing_host(routed);
+    // Keep DNS qualification (terminating dot vs search-relative name) distinct so
+    // `sql.example.com.` and `sql.example.com` do not share an insecure exemption.
+    let a = lookup_routing_host(initial);
+    let b = lookup_routing_host(routed);
     if let (Ok(ip_a), Ok(ip_b)) = (a.parse::<IpAddr>(), b.parse::<IpAddr>()) {
         return unmap_ipv4(ip_a) == unmap_ipv4(ip_b);
     }
@@ -1763,9 +1765,14 @@ mod tests {
         let mut cfg = config("mssql://user@sql.example.com/db").unwrap();
         // Verified TLS cross-host redirect is permitted at policy stage.
         assert!(validate_routing_policy(&cfg, "node2.example.com", 1433).is_ok());
-        // Same-host redirect (case/trailing-dot/bracket insensitive) stays permitted even with Encrypt::Off or trust_cert.
+        // Same-host redirect (case/bracket insensitive) stays permitted even with Encrypt::Off or trust_cert,
+        // while keeping absolute (terminating dot) vs search-relative DNS qualification distinct.
         cfg.encrypt = Encrypt::Off;
-        assert!(validate_routing_policy(&cfg, "SQL.EXAMPLE.COM.", 1434).is_ok());
+        assert!(validate_routing_policy(&cfg, "SQL.EXAMPLE.COM", 1434).is_ok());
+        assert!(validate_routing_policy(&cfg, "SQL.EXAMPLE.COM.", 1434).is_err());
+        let fqdn_cfg = config("mssql://user@sql.example.com./db?trust-server-certificate=true").unwrap();
+        assert!(validate_routing_policy(&fqdn_cfg, "SQL.EXAMPLE.COM.", 1434).is_ok());
+        assert!(validate_routing_policy(&fqdn_cfg, "sql.example.com", 1434).is_err());
         // Cross-host with Encrypt::Off must be refused.
         assert!(validate_routing_policy(&cfg, "other.example.com", 1433).is_err());
 
